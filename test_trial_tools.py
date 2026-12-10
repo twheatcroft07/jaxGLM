@@ -73,3 +73,17 @@ def test_one_se_paired_ignores_what_every_alpha_shares():
     curve2 = np.array([5.0, 2.0, 0.0, 0.0, 4.0, 9.0])
     D2 = np.broadcast_to(offset[None, :, None] + curve2[:, None, None], (A, F, U))
     assert (enc.one_se_index(D2, "paired") == 3).all()
+
+
+def test_shuffle_p_gamma_is_the_tests_own():
+    """shuffle_p is the trial-shuffle test's p step, so a caller can score its own (e.g. adjusted) nulls alike."""
+    rng = np.random.default_rng(3)
+    null = rng.gamma(2.0, 1.5, (200, 4))
+    null[:, 3] = 0.0                                          # no spread: falls back to the empirical p
+    stat = np.array([3.0, 9.0, 0.5, 1.0])
+    p_emp, p_gamma = enc.shuffle_p(stat, null)
+    assert np.allclose(p_emp, (1 + (null >= stat).sum(0)) / 201)
+    from scipy.stats import gamma
+    m, v = null[:, 0].mean(), null[:, 0].var(ddof=1)
+    assert p_gamma[0] == pytest.approx(gamma.sf(3.0, m * m / v, scale=v / m))
+    assert p_gamma[1] < p_gamma[0] < p_gamma[2] and p_gamma[3] == p_emp[3]

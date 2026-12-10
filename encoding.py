@@ -347,8 +347,7 @@ def trial_shuffle_test(X_keep, make_cols, Y, alpha, perms, l1_ratio=0.0, family=
     Returns dict stat (U,), null (n_perm, U), p_emp (U,) = (1 + #{null >= stat}) / (n_perm + 1), and p_gamma (U,): the
     upper tail of a gamma matched to the null's mean and variance (Satterthwaite's approximation of a deviance
     difference), finer than p_emp's floor of 1 / (n_perm + 1) when many tests are corrected together; p_emp where
-    the null's mean or variance is not positive. Also dev_keep, dev_real (U,)."""
-    from scipy.stats import gamma as _gamma
+    the null's mean or variance is not positive (shuffle_p). Also dev_keep, dev_real (U,)."""
     Y = jnp.asarray(Y)
     U = Y.shape[1]
     a = jnp.asarray(np.broadcast_to(np.asarray(alpha, dtype=float), (U,)).copy(), dtype=Y.dtype)
@@ -370,11 +369,21 @@ def trial_shuffle_test(X_keep, make_cols, Y, alpha, perms, l1_ratio=0.0, family=
     null = np.zeros((len(perms), U))
     for i, p in enumerate(perms):
         null[i] = dev_keep - fit_dev(make_cols(p), W_real, b_real)[0]
-    n = len(perms)
+    p_emp, p_gamma = shuffle_p(stat, null)
+    return dict(stat=stat, null=null, p_emp=p_emp, p_gamma=p_gamma, dev_keep=dev_keep, dev_real=dev_real)
+
+
+def shuffle_p(stat, null):
+    """trial_shuffle_test's p's from its statistic (U,) and null (n_perm, U): p_emp = (1 + #{null >= stat}) /
+    (n_perm + 1), and p_gamma, the upper tail of a gamma matched to the null's mean and variance (p_emp where either
+    is not positive)."""
+    from scipy.stats import gamma as _gamma
+    stat, null = np.asarray(stat, dtype=float), np.asarray(null, dtype=float)
+    n = null.shape[0]
     p_emp = (1.0 + (null >= stat[None, :]).sum(0)) / (n + 1.0)
     m = null.mean(0)
-    v = null.var(0, ddof=1) if n > 1 else np.zeros(U)
+    v = null.var(0, ddof=1) if n > 1 else np.zeros(null.shape[1])
     ok = (m > 0) & (v > 0)
     p_gamma = p_emp.copy()
     p_gamma[ok] = _gamma.sf(stat[ok], m[ok] ** 2 / v[ok], scale=v[ok] / m[ok])
-    return dict(stat=stat, null=null, p_emp=p_emp, p_gamma=p_gamma, dev_keep=dev_keep, dev_real=dev_real)
+    return p_emp, p_gamma
