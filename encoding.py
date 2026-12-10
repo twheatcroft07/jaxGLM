@@ -132,33 +132,41 @@ def regularization_path(X, Y, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5, fa
 
 
 def predictor_importance(X, Y, subsets, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5,
-                         family="poisson", L0=1.0, max_iter=2000, tol=1e-8, one_se=False):
+                         family="poisson", L0=1.0, max_iter=2000, tol=1e-8, one_se=False, alpha_star=None):
     """Held-out D^2 of the full model and delta-D^2 for removing each predictor group.
 
     subsets: {group_name: array_of_column_indices_to_drop}.
     one_se: pass through to cv_select_alpha's 1-SE rule (robust against grid-floor overfit).
+    alpha_star: optional per-unit alpha (U,) already chosen for the full model on these rows; then no
+    selection is run here (cv_dev is returned as None).
     Returns dict with alpha_star (U,), d2_full (U,), delta_d2 {name: (U,)}, d2_subset {name:(U,)},
-    and cv_dev (A,U).
+    cv_dev (A,U), and the summed held-out deviances dev_full, devnull (U,) and dev_subset {name: (U,)},
+    from which a pooled D^2 over units follows.
     """
     X = jnp.asarray(X); Y = jnp.asarray(Y)
     T, U = Y.shape
     kw = dict(L0=L0, max_iter=max_iter, tol=tol)
     folds = make_folds(T, n_folds, fold_ids)
 
-    alpha_star, cv_dev = cv_select_alpha(X, Y, alphas, l1_ratio, fold_ids, n_folds, family,
-                                         L0, max_iter, tol, one_se=one_se)
+    if alpha_star is None:
+        alpha_star, cv_dev = cv_select_alpha(X, Y, alphas, l1_ratio, fold_ids, n_folds, family,
+                                             L0, max_iter, tol, one_se=one_se)
+    else:
+        alpha_star, cv_dev = np.asarray(alpha_star, dtype=float), None
     dev_full, devnull = _heldout_deviance(X, Y, alpha_star, l1_ratio, folds, family, kw)
     d2_full = 1.0 - dev_full / np.clip(devnull, 1e-10, None)
 
-    delta_d2, d2_subset = {}, {}
+    delta_d2, d2_subset, dev_subset = {}, {}, {}
     for name, cols in subsets.items():
         Xs = X.at[:, jnp.asarray(cols)].set(0.0)            # zero the group == remove it
         dev_s, _ = _heldout_deviance(Xs, Y, alpha_star, l1_ratio, folds, family, kw)
         d2s = 1.0 - dev_s / np.clip(devnull, 1e-10, None)
         d2_subset[name] = d2s
+        dev_subset[name] = dev_s
         delta_d2[name] = d2_full - d2s                       # contribution of the group
     return dict(alpha_star=alpha_star, d2_full=d2_full, delta_d2=delta_d2,
-                d2_subset=d2_subset, cv_dev=cv_dev)
+                d2_subset=d2_subset, cv_dev=cv_dev, dev_full=dev_full, devnull=devnull,
+                dev_subset=dev_subset)
 
 
 def _per_fold_deviance(X, Y, alpha_per_unit, l1_ratio, folds, family, kw):
@@ -178,16 +186,27 @@ def _per_fold_deviance(X, Y, alpha_per_unit, l1_ratio, folds, family, kw):
 
 
 def wilcoxon_full_vs_null(X, Y, alphas, l1_ratio=0.5, fold_ids=None, n_folds=10, family="poisson",
-                          L0=1.0, max_iter=2000, tol=1e-8):
+                          L0=1.0, max_iter=2000, tol=1e-8, null_cols=None, alpha_star=None,
+                          alpha_null=None):
     """Per-unit Wilcoxon signed-rank test that the full model beats the intercept-only null,
     paired across CV folds on held-out deviance (the refactoredHarveyGLM test). One-sided.
     Note: min achievable p ~ 2^-n_folds, so use enough folds (default 10). Returns dict with
-    stat, pvalue, significant (U,)."""
+    stat, pvalue, significant (U,).
+
+    null_cols: optional column indices of a reduced null model (e.g. slow-drift regressors that every
+    model keeps), fitted at alpha_null (U,), which is then required; default the intercept-only null.
+    alpha_star: optional per-unit alpha for the full model; default chosen here by CV on `alphas`."""
     X = jnp.asarray(X); Y = jnp.asarray(Y); U = Y.shape[1]
     kw = dict(L0=L0, max_iter=max_iter, tol=tol)
     folds = make_folds(Y.shape[0], n_folds, fold_ids)
-    alpha_star, _ = cv_select_alpha(X, Y, alphas, l1_ratio, fold_ids, n_folds, family, L0, max_iter, tol)
+    if alpha_star is None:
+        alpha_star, _ = cv_select_alpha(X, Y, alphas, l1_ratio, fold_ids, n_folds, family, L0, max_iter, tol)
     dev, devnull = _per_fold_deviance(X, Y, alpha_star, l1_ratio, folds, family, kw)
+    if null_cols is not None:
+        if alpha_null is None:
+            raise ValueError("a reduced null needs its own alpha (alpha_null)")
+        devnull, _ = _per_fold_deviance(X[:, jnp.asarray(null_cols)], Y, alpha_null, l1_ratio, folds,
+                                        family, kw)
     diff = devnull - dev                                     # > 0 => full model better per fold
     stat = np.full(U, np.nan); pval = np.ones(U)
     for u in range(U):

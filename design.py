@@ -159,3 +159,78 @@ def kernels_from_weights(W, names):
         idx = [i for _, i in lst]
         out[pred] = (shifts, W[idx, :])
     return out
+
+
+# ------------------------------------------------------------------- kernel bases (bumps, steps)
+# A basis expresses each predictor's kernel over its BIN lags lo..hi as a few weights instead of one weight per
+# lag: column j of B (L lags, K functions) is one basis function, the kernel is B @ w, and the design columns are
+# the predictor's shifted copies projected on B. The shift design (build_design) is the identity basis.
+def lag_range(lo, hi):
+    """The integer BIN lags lo..hi, inclusive."""
+    return np.arange(int(lo), int(hi) + 1)
+
+
+def raised_cosine_basis(lo, hi, width):
+    """Raised-cosine bumps over BIN lags lo..hi: bump j is 0.5 * (1 + cos(pi * (lag - c_j) / width)) within `width`
+    bins of its centre c_j and 0 beyond, centres every `width` bins from lo until one reaches hi. `width` (bins) is
+    each bump's full width at half height and the spacing, so the bumps sum to 1 at every lag. Returns (lags (L,),
+    B (L, K))."""
+    if width <= 0:
+        raise ValueError("width must be positive")
+    lags = lag_range(lo, hi)
+    centres = np.arange(lo, hi + width, width, dtype=float)
+    centres = centres[centres <= hi + width - 1e-9]
+    if centres[-1] < hi:
+        centres = np.r_[centres, centres[-1] + width]
+    d = (lags[:, None] - centres[None, :]) / float(width)
+    B = np.where(np.abs(d) < 1.0, 0.5 * (1.0 + np.cos(np.pi * d)), 0.0)
+    keep = B.any(0)
+    return lags, B[:, keep]
+
+
+def boxcar_basis(lo, hi, step):
+    """One free weight per time step of `step` bins over BIN lags lo..hi: column j is 1 on lags lo + j*step ..
+    lo + (j+1)*step - 1 (the last step may be shorter). step=1 is the plain shift design. Returns (lags, B)."""
+    if step < 1:
+        raise ValueError("step must be at least 1 bin")
+    lags = lag_range(lo, hi)
+    j = (lags - lags[0]) // int(step)
+    B = np.zeros((len(lags), int(j.max()) + 1))
+    B[np.arange(len(lags)), j] = 1.0
+    return lags, B
+
+
+def basis_design(predictors, bases, groups=None):
+    """Design columns from predictors on the grid and a basis per predictor.
+
+    predictors : dict {name: 1-D array length T} (event indicators or regressors on the grid).
+    bases      : dict {name: (lags, B)} from raised_cosine_basis / boxcar_basis; a name absent from bases, or
+                 mapped to None, is one column as it stands (no lags), e.g. a slow-drift regressor.
+    groups     : as in build_design: lags never cross a group boundary.
+    Returns (X (T, columns), names): '{name}_b{j}' for basis function j, '{name}' for a column as it stands."""
+    cols, names = [], []
+    for name, v in predictors.items():
+        spec = bases.get(name)
+        v = np.asarray(v, dtype=float)
+        if spec is None:
+            cols.append(v[:, None]); names.append(str(name))
+            continue
+        lags, B = spec
+        S = np.stack([shift_signal(v, int(k), groups) for k in lags], 1)      # (T, L)
+        cols.append(S @ B)
+        names += [f"{name}_b{j}" for j in range(B.shape[1])]
+    return np.concatenate(cols, 1), names
+
+
+def kernels_from_basis(W, names, bases):
+    """Each based predictor's kernel at every lag from basis weights W (P, U): {name: (lags (L,), B @ W_name (L, U))}.
+    The inverse of basis_design's layout, for plotting and for heatmaps on a common lag grid."""
+    W = np.asarray(W)
+    out = {}
+    for name, spec in bases.items():
+        if spec is None:
+            continue
+        lags, B = spec
+        idx = [names.index(f"{name}_b{j}") for j in range(B.shape[1])]
+        out[name] = (lags, B @ W[idx, :])
+    return out

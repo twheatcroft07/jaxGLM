@@ -79,8 +79,11 @@ def _soft_threshold(z, thresh):
 
 # ------------------------------------------------------------------------------- FISTA fit
 @partial(jax.jit, static_argnums=(5, 7))
-def fit_one(X, y, alpha, l1_ratio, L0=1.0, max_iter=500, tol=1e-7, family="poisson"):
+def fit_one(X, y, alpha, l1_ratio, L0=1.0, max_iter=500, tol=1e-7, family="poisson", w_init=None, b_init=None):
     """Fit one unit. Returns (w, b, n_iter, converged).
+
+    w_init, b_init: optional start (a warm start, e.g. a fit of a nearby design); default zeros and the family's
+    intercept. The problem is convex, so the start changes the iterations needed, not the solution.
 
     X: (T, P) standardized design matrix (intercept NOT a column).
     y: (T,)   responses -- nonnegative counts (poisson) or continuous (gaussian).
@@ -108,8 +111,8 @@ def fit_one(X, y, alpha, l1_ratio, L0=1.0, max_iter=500, tol=1e-7, family="poiss
         r = mu_fn(eta) - y                       # canonical-link gradient, family-agnostic
         return (X.T @ r) / T + l2 * w, jnp.sum(r) / T
 
-    w0 = jnp.zeros(P)
-    b0 = b0_fn(y)                                 # family-specific intercept warm start
+    w0 = jnp.zeros(P) if w_init is None else jnp.asarray(w_init, dtype=X.dtype)
+    b0 = b0_fn(y) if b_init is None else jnp.asarray(b_init, dtype=X.dtype)   # family intercept by default
 
     def full_obj(w, b):                              # the objective FISTA minimizes (smooth + L1)
         return smooth_f(w, b) + l1 * jnp.sum(jnp.abs(w))
@@ -211,6 +214,21 @@ def fit_units_alpha(X, Y, alphas_per_unit, l1_ratio, L0=1.0, max_iter=500, tol=1
                     family="poisson"):
     """Fit every unit with its own alpha. alphas_per_unit: (U,) -> W (P, U), b (U,), ..."""
     return _fit_units_alpha(X, Y, alphas_per_unit, l1_ratio, L0, max_iter, tol, family)
+
+
+# Per-unit alpha and a start per unit (warm starts: refits of a design that differs a little, e.g. an event's times
+# shuffled, start from the fit of the real design and need far fewer iterations).
+_fit_units_alpha_start = jax.jit(
+    jax.vmap(fit_one, in_axes=(None, 1, 0, None, None, None, None, None, 1, 0),
+             out_axes=(1, 0, 0, 0)),
+    static_argnums=(5, 7),
+)
+
+
+def fit_units_alpha_start(X, Y, alphas_per_unit, l1_ratio, W0, b0, L0=1.0, max_iter=500, tol=1e-7,
+                          family="poisson"):
+    """fit_units_alpha from a start: W0 (P, U), b0 (U,). Returns W (P, U), b (U,), n_iter (U,), converged (U,)."""
+    return _fit_units_alpha_start(X, Y, alphas_per_unit, l1_ratio, L0, max_iter, tol, family, W0, b0)
 
 
 # --------------------------------------------------------------------- deviance / D^2 / pred
