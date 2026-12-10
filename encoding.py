@@ -70,8 +70,34 @@ def alpha_grid(X, Y, l1_ratio=0.5, n=50, ratio=1e-3):
     return np.geomspace(top * ratio, top, n)
 
 
+def one_se_index(cv_dev_folds, se="fold"):
+    """The 1-SE rule on per-fold held-out deviances (A, F, U), alphas ascending: each unit's index of the LARGEST
+    alpha whose mean deviance over folds is within one standard error of its minimum.
+
+    se="fold": the SE is the spread of each alpha's fold deviances, std (ddof 0) / sqrt(F) (the original rule).
+        That spread includes what differs between folds at every alpha alike (their sizes and spike counts), so with
+        few, unequal folds it can exceed the whole curve and the rule picks the top of the grid.
+    se="paired": the SE of each alpha's per-fold difference from the best alpha, std (ddof 1) / sqrt(F); the
+        fold-to-fold variation common to all alphas cancels, as in a paired test."""
+    D = np.asarray(cv_dev_folds, dtype=float)
+    A, F, U = D.shape
+    u = np.arange(U)
+    m = D.mean(1)                                                         # (A,U)
+    best = np.argmin(m, axis=0)                                           # (U,)
+    if se == "fold":
+        within = m <= (m[best, u] + D.std(1)[best, u] / np.sqrt(max(F, 1)))[None, :]
+    elif se == "paired":
+        d = D - D[best, :, u].T[None]                                     # (A,F,U), zero at best
+        s = d.std(1, ddof=1) / np.sqrt(F) if F > 1 else np.zeros((A, U))
+        within = (m - m[best, u][None, :]) <= s
+    else:
+        raise ValueError(f"se must be 'fold' or 'paired', not {se!r}")
+    last_ok = (A - 1) - within[::-1].argmax(0)                            # largest-alpha index within 1 SE
+    return np.where(within.any(0), last_ok, best)
+
+
 def cv_select_alpha(X, Y, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5, family="poisson",
-                    L0=1.0, max_iter=2000, tol=1e-8, one_se=False):
+                    L0=1.0, max_iter=2000, tol=1e-8, one_se=False, se="fold"):
     """Pick alpha per unit by held-out deviance. Returns (alpha_star (U,), cv_dev (A,U)).
 
     one_se=True applies the standard 1-SE rule: pick the LARGEST alpha (most regularization)
@@ -79,6 +105,7 @@ def cv_select_alpha(X, Y, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5, family
     guards against selecting the grid-floor alpha and overfitting on noisy units (which otherwise
     drives held-out D^2 to large negatives, e.g. -99). Default False keeps the plain-argmin
     behaviour the reproductions were validated against. `alphas` must be ascending (alpha_grid is).
+    se: which standard error the rule uses, "fold" (default, the original) or "paired" (see one_se_index).
     """
     X = jnp.asarray(X); Y = jnp.asarray(Y)
     T, U = Y.shape
@@ -96,15 +123,7 @@ def cv_select_alpha(X, Y, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5, family
             cv_dev_folds[a, fi] = np.asarray(pg.deviance(Y[te], mu, family))
     cv_dev = cv_dev_folds.sum(1)                                            # (A,U), unchanged return
     if one_se:
-        cv_mean = cv_dev_folds.mean(1)                                      # (A,U)
-        cv_se = cv_dev_folds.std(1) / np.sqrt(max(F, 1))                    # (A,U)
-        u = np.arange(U)
-        best = np.argmin(cv_mean, axis=0)                                   # (U,)
-        thresh = cv_mean[best, u] + cv_se[best, u]                          # (U,)
-        within = cv_mean <= thresh[None, :]                                 # (A,U)
-        last_ok = (A - 1) - within[::-1].argmax(0)                          # largest-alpha index within 1SE
-        idx = np.where(within.any(0), last_ok, best)
-        alpha_star = alphas[idx]
+        alpha_star = alphas[one_se_index(cv_dev_folds, se)]
     else:
         alpha_star = alphas[np.argmin(cv_dev, axis=0)]
     return alpha_star, cv_dev
@@ -132,7 +151,8 @@ def regularization_path(X, Y, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5, fa
 
 
 def predictor_importance(X, Y, subsets, alphas, l1_ratio=0.5, fold_ids=None, n_folds=5,
-                         family="poisson", L0=1.0, max_iter=2000, tol=1e-8, one_se=False, alpha_star=None):
+                         family="poisson", L0=1.0, max_iter=2000, tol=1e-8, one_se=False, alpha_star=None,
+                         se="fold"):
     """Held-out D^2 of the full model and delta-D^2 for removing each predictor group.
 
     subsets: {group_name: array_of_column_indices_to_drop}.
@@ -150,7 +170,7 @@ def predictor_importance(X, Y, subsets, alphas, l1_ratio=0.5, fold_ids=None, n_f
 
     if alpha_star is None:
         alpha_star, cv_dev = cv_select_alpha(X, Y, alphas, l1_ratio, fold_ids, n_folds, family,
-                                             L0, max_iter, tol, one_se=one_se)
+                                             L0, max_iter, tol, one_se=one_se, se=se)
     else:
         alpha_star, cv_dev = np.asarray(alpha_star, dtype=float), None
     dev_full, devnull = _heldout_deviance(X, Y, alpha_star, l1_ratio, folds, family, kw)

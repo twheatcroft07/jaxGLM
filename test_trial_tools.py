@@ -57,3 +57,19 @@ def test_trial_shuffle_test_credits_event_not_trial_clock():
     assert r["p_emp"][0] == pytest.approx(1 / 41) and r["p_gamma"][0] < 1e-4
     assert r["p_emp"][1] > 0.01 and r["p_emp"][2] > 0.01
     assert np.all((r["p_gamma"] > 0) & (r["p_gamma"] <= 1))
+
+
+def test_one_se_paired_ignores_what_every_alpha_shares():
+    """Folds whose deviances differ at every alpha alike (their sizes) swamp the original 1-SE rule, which then picks
+    the top of the grid; the paired SE leaves the curve's own minimum (lane 67b, 10 Dec 2026)."""
+    rng = np.random.default_rng(0)
+    A, F, U = 6, 5, 3
+    offset = np.array([100.0, 300.0, 50.0, 400.0, 200.0])          # the same at every alpha
+    curve = np.array([5.0, 2.0, 0.0, 1.0, 4.0, 9.0])               # the alphas' own effect, alike in every fold
+    D = offset[None, :, None] + curve[:, None, None] + 0.1 * rng.standard_normal((A, F, U))
+    assert (enc.one_se_index(D, "fold") == A - 1).all()
+    assert (enc.one_se_index(D, "paired") == 2).all()
+    # a flat stretch next to the minimum is still taken, toward the larger alpha
+    curve2 = np.array([5.0, 2.0, 0.0, 0.0, 4.0, 9.0])
+    D2 = np.broadcast_to(offset[None, :, None] + curve2[:, None, None], (A, F, U))
+    assert (enc.one_se_index(D2, "paired") == 3).all()
