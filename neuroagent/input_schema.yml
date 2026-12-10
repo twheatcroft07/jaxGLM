@@ -1,0 +1,264 @@
+# Input & parameter contract for jaxGLM.
+# Format: Lab/Tools/_schema/tool_input_schema.md. Run steps: job_execution_instructions.md.
+#
+# PROPOSED REPLACEMENT for Lab/Tools/internal/jaxGLM/input_schema.yml.
+# Adds the three blocks the tool contract calls for but the schema did not implement:
+# `assumptions`, `failure_modes`, `validation_tests`. See neuroagent/README.md for the diff
+# summary and the handover steps.
+schema_version: 1
+
+tool:
+  id: jaxGLM
+  path: /n/holystore01/LABS/kempner_project_e/Lab/Tools/internal/jaxGLM
+  kind: cli
+  instructions: job_execution_instructions.md
+  requirements: {gpu: true, slurm: true}
+
+entry:
+  invocation: config_file
+  command: "jaxglm <project>/config.yaml"     # scaffold first: jaxglm --new <project>
+  notes: all tunables live in <project>/config.yaml; the only positional arg is its path.
+
+inputs:
+  - name: binned_table
+    data_type: binned_spikes.long_csv
+    required: true
+    cardinality: many                # all matching CSVs are concatenated (must share columns)
+    accepts_formats: [csv]
+    bind: {via: config, path: "data.glob", value: "data/*.csv"}
+    notes: >-
+      one row per uniform time bin; must contain data.session_col, the data.predictors
+      columns, and the response column(s). Files live in <project>/data/.
+  - name: from_sorted_units
+    data_type: sorted_units.nwb
+    required: false
+    prep: >-
+      NOT consumed directly. Convert first: bin units.spike_times per unit and build event
+      predictor columns from the trials table -> a binned_spikes.long_csv in <project>/data/.
+    bind: {via: config, path: "data.glob"}
+
+parameters:
+  - {name: project.name, type: str, bind: {via: config, path: project.name}, description: project name}
+  - {name: project.path, type: path, bind: {via: config, path: project.path}, description: base for results/ and models/}
+  - {name: data.session_col, type: str, required: true, default: SessionName, bind: {via: config, path: data.session_col}, description: groups bins for boundary-aware shifts}
+  - {name: data.trial_col, type: str, default: TrialNumber, bind: {via: config, path: data.trial_col}, description: optional; refines grouping + trial-grouped CV}
+  - {name: data.time_col, type: str, default: null, bind: {via: config, path: data.time_col}, description: optional; sort each session by it}
+  - {name: data.bin_width, type: float, default: null, bind: {via: config, path: data.bin_width}, description: "SECONDS per row; the only thing that gives glm.shift_default a physical meaning, and labels plot axes in seconds"}
+  - {name: data.predictors, type: list, required: true, default: [predictorA, predictorB], bind: {via: config, path: data.predictors}, description: predictor columns to expand into shift-kernels}
+  - {name: data.responses, type: list, default: [response_0], bind: {via: config, path: data.responses}, description: one GLM per response (required unless responses_prefix set)}
+  - {name: data.responses_prefix, type: str, default: null, bind: {via: config, path: data.responses_prefix}, description: auto-select response columns by prefix}
+  - {name: data.response_scope, type: enum, values: [shared, session_scoped], default: null, required: false, bind: {via: config, path: data.response_scope}, description: "REQUIRED when pooling >1 session. shared = the same physical signal every session (photometry channel, tracked unit) -> pooling valid. session_scoped = identity holds only within a session (the default for sorted units) -> must be fitted one session at a time"}
+  - {name: glm.model_scope, type: enum, values: [task_only, coupled], default: task_only, bind: {via: config, path: glm.model_scope}, description: "task_only = predictors are task/behaviour events. coupled = co-recorded responses also appear as predictors, which changes the CLAIM: kernels then mean 'beyond what neighbours explain'. Coupling terms must be strictly causal (lag < 0)"}
+  - {name: outputs.importance_groups, type: dict, default: {}, bind: {via: config, path: outputs.importance_groups}, description: "which predictors are dropped TOGETHER to form each subset model. Default is one group per predictor, which systematically understates any correlated set. The grouping is the hypothesis, so it must be reported beside every ΔD²"}
+  - {name: glm.family, type: enum, values: [poisson, gaussian], default: poisson, bind: {via: config, path: glm.family}, description: "poisson for spike counts, gaussian for continuous signals. MUST be set deliberately: see failure_mode wrong_family_silent"}
+  - {name: glm.l1_ratio, type: float, default: 0.5, bind: {via: config, path: glm.l1_ratio}, description: 0=ridge, 1=lasso, between=elastic net}
+  - {name: glm.alpha, type: str, values: ["cv", "<float>", "<list of floats>"], default: cv, bind: {via: config, path: glm.alpha}, description: regularization strength; cv = data-driven per-unit selection}
+  - {name: glm.shift_default, type: list, default: [-20, 20], bind: {via: config, path: glm.shift_default}, description: "inclusive BIN-lag window for every predictor; multiply by data.bin_width for seconds"}
+  - {name: glm.shift_bounds, type: dict, default: {}, bind: {via: config, path: glm.shift_bounds}, description: per-predictor lag overrides}
+  - {name: glm.standardize, type: bool, default: true, bind: {via: config, path: glm.standardize}}
+  - {name: glm.max_iter, type: int, default: 2000, bind: {via: config, path: glm.max_iter}}
+  - {name: glm.tol, type: float, default: 1.0e-8, bind: {via: config, path: glm.tol}}
+  - {name: cv.n_folds, type: int, default: 5, bind: {via: config, path: cv.n_folds}}
+  - {name: cv.group_by_trial, type: bool, default: true, bind: {via: config, path: cv.group_by_trial}, description: fold whole trials (needs trial_col)}
+  - {name: significance.run_wilcoxon, type: bool, default: true, bind: {via: config, path: significance.run_wilcoxon}, description: preferred/calibrated for Poisson}
+  - {name: significance.run_permutation, type: bool, default: false, bind: {via: config, path: significance.run_permutation}, description: calibrated for Gaussian; anti-conservative for Poisson}
+  - {name: significance.n_perm, type: int, default: 200, bind: {via: config, path: significance.n_perm}}
+  - {name: outputs.predictor_importance, type: bool, default: true, bind: {via: config, path: outputs.predictor_importance}}
+  - {name: outputs.kernels_plot, type: bool, default: true, bind: {via: config, path: outputs.kernels_plot}}
+  - {name: outputs.reconstruction_plot, type: bool, default: true, bind: {via: config, path: outputs.reconstruction_plot}}
+
+outputs:
+  - {name: fit, path: "<project>/models/fit.npz", contents: [W, b, names, responses, alpha, l1_ratio, family, d2, converged, "delta_d2__<predictor>", wilcoxon_p, permutation_p]}
+  - {name: summary, path: "<project>/results/summary.csv", contents: [response, alpha, D2, wilcoxon_p, permutation_p]}
+  - {name: plots, path: "<project>/results/", contents: [kernels.png, reconstruction.png]}
+
+# --------------------------------------------------------------------------------------------
+# What must be TRUE of the data for a fit to mean anything. These are not enforced by the tool
+# (except where a failure_mode names a detector) -- they are the preconditions an agent should
+# establish before trusting a result.
+# --------------------------------------------------------------------------------------------
+assumptions:
+  - id: uniform_time_grid
+    statement: Every row is one time bin of equal width, already on a uniform grid, in time order within a session.
+    consequence_if_violated: Lag kernels no longer correspond to a fixed time offset; kernel shape and peak lag become uninterpretable.
+  - id: shared_clock
+    statement: Predictor times and response times are expressed on the SAME clock.
+    consequence_if_violated: >-
+      Kernels smear and shift. A drift of even ~0.1%% accumulates to seconds over a session. This
+      is not hypothetical -- a nominal-vs-true camera frame rate (150 vs 149.8768 fps) produced a
+      1.7-2.1 s drift in our own data and silently nulled event kernels until it was corrected.
+    detect_with: validation_tests/lag_fidelity, plus a raw peri-event response average computed without the model
+  - id: counts_are_counts
+    statement: With family=poisson, responses are non-negative integers (spike counts per bin), not rates or z-scores.
+    consequence_if_violated: The Poisson deviance and D2 are not meaningful; validate.check_design warns on non-integer responses and errors on negatives.
+  - id: identifiable_design
+    statement: Enough events per predictor to constrain the requested number of lag columns.
+    consequence_if_violated: Weights are determined by the penalty rather than the data; kernels look smooth and plausible but carry no information.
+    detect_with: validation_tests/underdetermined
+  - id: independent_folds
+    statement: CV folds are grouped by trial, so no trial contributes bins to both train and test.
+    consequence_if_violated: Within-trial autocorrelation leaks across the split and inflates held-out D2 and significance.
+  - id: lags_are_bins
+    statement: glm.shift_default and glm.shift_bounds are in BIN lags, not seconds.
+    consequence_if_violated: A window intended as +/-0.4 s becomes +/-2 s at a different bin width. Set data.bin_width so the conversion is explicit.
+  - id: response_identity_across_sessions
+    statement: >-
+      A response COLUMN refers to the same physical signal in every pooled session. True for a
+      photometry channel or a unit tracked across days; FALSE by default for sorted units.
+    consequence_if_violated: >-
+      One model is fitted over unrelated neurons and the result is meaningless while looking
+      entirely normal. The tool has no concept of a unit -- it fits one GLM per column -- so this
+      assumption lives in how the table was written, not anywhere in the code.
+    detect_with: validate.check_design(session_ids=..., response_scope=...)
+  - id: predictors_are_not_responses
+    statement: No response column appears in its own predictor list.
+    consequence_if_violated: Exact self-prediction with a lag window spanning zero; D2 goes to 1.
+    detect_with: validate.check_design(predictor_names=..., response_names=...)
+  - id: events_constrain_kernels
+    statement: Each predictor has more events than it has lag columns, by a comfortable margin.
+    consequence_if_violated: >-
+      The kernel is set by the penalty rather than the data. Rows-per-parameter does NOT capture
+      this -- a long recording with few events passes it and is still unidentifiable, because one
+      event constrains the whole kernel at once rather than one lag weight.
+    detect_with: validate.check_design(n_events_per_predictor=...)
+  - id: importance_grouping_is_the_hypothesis
+    statement: ΔD² is the cost of removing a predictor GIVEN everything else in the model.
+    consequence_if_violated: >-
+      Correlated predictors dropped one at a time each look negligible because the others absorb
+      them; dropped as a block they can be decisive. A ΔD² without its leave-out grouping cannot
+      be compared across runs.
+
+# --------------------------------------------------------------------------------------------
+# How this tool produces a WRONG-but-plausible answer, how to detect each case, and what to do.
+# Ordered by how likely they are to pass unnoticed.
+# --------------------------------------------------------------------------------------------
+failure_modes:
+  - id: wrong_family_silent
+    severity: high
+    symptom: Spike counts fit under family=gaussian. The fit succeeds and returns weights, D2 and p-values. There is no error to alert on.
+    detect: Responses are non-negative integers while glm.family == gaussian.
+    mitigate: Set glm.family explicitly from the response data type. Default is now poisson.
+    evidence: validation_tests/wrong_family
+  - id: clock_misalignment
+    severity: high
+    symptom: Kernels are flat, or peak at an implausible lag, while the raw peri-event average shows a clear response.
+    detect: Plot predictor event times against response event times; a drift shows as a non-unit slope. Compare a model-free peri-event average with the fitted kernel.
+    mitigate: Correct the timebase upstream. No GLM setting compensates for it.
+    evidence: validation_tests/lag_fidelity
+  - id: underdetermined_design
+    severity: high
+    symptom: Smooth plausible kernels with near-zero held-out delta-D2; weights reflect the penalty, not the data.
+    detect: validate.check_design warns when rows < 5x free parameters. Also count events per predictor against lag columns per predictor.
+    mitigate: Narrow the lag window, widen the bin, or drop predictors.
+    evidence: validation_tests/underdetermined
+  - id: leaky_cv
+    severity: high
+    symptom: Held-out D2 implausibly high for spike data.
+    detect: cv.group_by_trial false (or no trial_col) while the data has trial structure.
+    mitigate: Set cv.group_by_trial true and provide data.trial_col.
+  - id: poisson_permutation_anticonservative
+    severity: medium
+    symptom: significance.run_permutation over-reports significant units for Poisson -- false-positive rate ~0.095 against a nominal 0.05.
+    detect: Known property, not detectable per-run. The library emits a UserWarning when called with family=poisson.
+    mitigate: Use significance.run_wilcoxon for Poisson (the default), or read a permutation p as a lower bound.
+    evidence: test_significance_calibration.py
+  - id: wilcoxon_conservative
+    severity: medium
+    symptom: Genuine weak effects are reported non-significant. Measured false-positive rate 0.000 (gaussian) / 0.017 (poisson) against a nominal 0.05.
+    detect: Known property. Not a per-run detector.
+    mitigate: >-
+      Read a non-significant unit as "not detected at this sensitivity", not as "no effect".
+      For a null claim, establish a minimum detectable effect by injecting a graded synthetic
+      effect rather than relying on the p-value alone.
+    evidence: test_autocorr_calibration.py
+  - id: alpha_at_grid_edge
+    severity: medium
+    symptom: The CV-selected alpha sits at the top or bottom of the search grid, so the grid rather than the data chose the regularization.
+    detect: Compare fit.npz `alpha` against the endpoints of encoding.alpha_grid.
+    mitigate: Extend the grid past the pile-up. Ridge fits (l1_ratio near 0) need the grid extended upward, because alpha_max is computed from an L1 surrogate and does not zero ridge weights.
+  - id: pooled_session_scoped_responses
+    severity: high
+    symptom: >-
+      Several sessions of sorted units concatenated into one table and fitted in one call. The run
+      succeeds and the kernels look ordinary, but each response column mixes different neurons.
+    detect: More than one session present with data.response_scope undeclared or session_scoped.
+    mitigate: Fit one session at a time and aggregate kernels afterwards. Declare `shared` only when cross-session unit matching is actually recorded in the dataset metadata.
+    notes: >-
+      Both untyped paths are unsafe. Reused column names (including via responses_prefix)
+      concatenate cleanly into one wrong fit; session-namespaced names produce NaN gaps and stop
+      the run only by accident, via the non-finite check. Now gated in validate.check_design.
+  - id: response_predicts_itself
+    severity: high
+    symptom: A response column also listed as a predictor. D2 goes to 1 and the model looks superb.
+    detect: Intersection of data.predictors and the resolved response columns.
+    mitigate: Remove it, or declare glm.model_scope=coupled and make coupling terms strictly causal.
+    notes: Was unguarded -- check_design never received response names. Now gated.
+  - id: coupled_model_reported_as_task_model
+    severity: medium
+    symptom: >-
+      Co-recorded units in the design absorb shared task drive, so task kernels shrink or vanish.
+      Same ΔD², different claim: "what the event explains" vs "what it explains BEYOND neighbours".
+    detect: Non-task responses present in data.predictors while glm.model_scope is task_only or unset.
+    mitigate: Declare glm.model_scope explicitly and state which one the figure caption means. Coupling terms at lag >= 0 let a neighbour's simultaneous activity predict the target.
+  - id: fixed_alpha_across_a_standardize_change
+    severity: medium
+    symptom: A regularization strength carried over from a run with a different glm.standardize setting.
+    detect: glm.alpha is a fixed float and glm.standardize differs from the run alpha was chosen under.
+    mitigate: Re-select alpha by CV. Standardizing X makes a raw-scale alpha roughly 100x too weak, so the penalty silently stops biting.
+  - id: multiple_comparisons_unreported
+    severity: medium
+    symptom: A significant-unit count quoted with no chance baseline. At U units x P predictors x alpha, a platform running hundreds of fits manufactures findings.
+    detect: Compare the observed significant count against expected = U * P * alpha.
+    mitigate: Always report both. Treat a result as indistinguishable from chance unless it clears roughly 2x expected.
+  - id: convergence_flag_pessimistic
+    severity: low
+    symptom: fit.npz `converged` reports few or no units converged even when the fit matches a reference solver to high precision.
+    detect: Cross-check D2 and weights against a reference rather than trusting the flag.
+    mitigate: Treat `converged` as advisory. Raise glm.max_iter if weights are visibly unconverged.
+
+# --------------------------------------------------------------------------------------------
+# Executable checks with a KNOWN right answer. `command` is runnable as-is from the tool root.
+# The suite writes validation_report.json: case -> metrics, thresholds, pass/fail.
+# --------------------------------------------------------------------------------------------
+validation_tests:
+  - id: suite
+    command: "python validation/run_validation.py --outdir <scratch>"
+    description: All ground-truth cases below, driving the CLI end to end on synthetic data with a fixed seed.
+    report: "<scratch>/validation_report.json"
+    requires: {gpu: false, slurm: false, data: none}
+    runtime_minutes: 15
+    exit_code: 0 only if every case passes
+  - id: kernel_recovery
+    command: "python validation/run_validation.py --case kernel_recovery"
+    asserts: Recovered kernel correlates > 0.90 with the injected kernel, and held-out delta-D2 attributes to the driving predictor rather than an inert one.
+    covers: [identifiable_design]
+  - id: lag_fidelity
+    command: "python validation/run_validation.py --case lag_fidelity"
+    asserts: An asymmetric kernel is recovered at the correct lag, correlates better with the true kernel than with its time-reverse, and peaks at the true peak lag. Ground truth is built with np.convolve, independently of the tool's own shift routine.
+    covers: [shared_clock, uniform_time_grid, lags_are_bins]
+  - id: null_calibration
+    command: "python validation/run_validation.py --case null_calibration"
+    asserts: With no true effect, the Wilcoxon false-positive rate stays at or below nominal and median delta-D2 sits near zero. Also reports the null baseline for frac(delta-D2 > 1%%).
+    covers: [wilcoxon_conservative]
+  - id: wrong_family
+    command: "python validation/run_validation.py --case wrong_family"
+    asserts: Poisson counts fit under family=gaussian complete without error and recover the kernel no better than the correct family. Documents that the wrong noise model is silent.
+    covers: [wrong_family_silent, counts_are_counts]
+  - id: underdetermined
+    command: "python validation/run_validation.py --case underdetermined"
+    asserts: A design with more free parameters than rows emits a rows-per-parameter warning rather than silently returning weights.
+    covers: [identifiable_design, underdetermined_design]
+  - id: unit_tests_fast
+    command: "pytest -q"
+    description: Fast CPU tier -- design construction, CLI end-to-end, regression pins for three fixed bugs.
+    requires: {gpu: false, slurm: false, data: none}
+    runtime_minutes: 10
+  - id: unit_tests_full
+    command: "pytest -m slow"
+    description: >-
+      Ground-truth and calibration tier: known-weight recovery, agreement with an independent
+      Newton/IRLS solve and the OLS closed form, false-positive-rate calibration under both iid
+      and AR(1) rho=0.95 autocorrelated nulls. NOT run by the fast tier -- a green `pytest` alone
+      does not establish solver correctness.
+    requires: {gpu: recommended, slurm: true, data: none}
+    runtime_minutes: 45

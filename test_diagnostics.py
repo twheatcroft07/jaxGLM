@@ -13,19 +13,24 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
-jax.config.update("jax_enable_x64", True)   # match numpy float64 for the exact-decomposition check
+# x64 is enabled inside main(), NOT at module scope: pytest imports every test_*.py during
+# collection, so a module-scope flag would silently put the whole session in float64 -- while
+# production (event_glm.py) fits in float32. The pytest wrapper below runs this file in a
+# subprocess so the flag stays contained.
 
 import poisson_glm as pg
 import encoding as enc
 import viz
 
-# write figures under JAXGLM_DATA on the cluster, else a temp dir (so this runs anywhere)
+# Figure output: JAXGLM_VIZ_DIR if set, else jaxglm_viz under JAXGLM_DATA on the cluster, else a temp dir (so
+# this runs anywhere). Created lazily in run(): creating it at import time would fire during pytest collection.
 _NS = os.path.join(os.environ.get("JAXGLM_DATA", "/n/netscratch/kempner_bsabatini_lab/Lab/twheatcroft"), "jaxglm_viz")
-OUT = _NS if os.path.isdir(os.path.dirname(_NS)) else os.path.join(tempfile.gettempdir(), "jaxglm_viz")
-os.makedirs(OUT, exist_ok=True)
+OUT = os.environ.get("JAXGLM_VIZ_DIR") or (
+    _NS if os.path.isdir(os.path.dirname(_NS)) else os.path.join(tempfile.gettempdir(), "jaxglm_viz"))
 
 
 def run(family):
+    os.makedirs(OUT, exist_ok=True)
     rng = np.random.default_rng(0)
     T, P, U = 4000, 8, 6
     X = rng.standard_normal((T, P))
@@ -72,7 +77,12 @@ def run(family):
     print(f"[{family}] reg-path fig saved | CV-optimal alpha={path['alpha_cvmin']:.3g}")
 
 
-if __name__ == "__main__":
+def main():
+    jax.config.update("jax_enable_x64", True)  # match numpy float64 for the exact-decomposition check
     run("poisson")
     run("gaussian")
     print("\nDIAGNOSTICS CHECKS PASSED")
+
+
+if __name__ == "__main__":
+    main()

@@ -64,3 +64,47 @@ def test_one_se_never_picks_smaller_alpha():
     a_se, _ = enc.cv_select_alpha(Xz, Yj, alphas, fold_ids=fold, one_se=True, max_iter=600)
     assert np.all(np.asarray(a_se) >= np.asarray(a_plain) - 1e-12), "1-SE chose a smaller alpha"
     assert np.median(a_se) >= np.median(a_plain)
+
+
+# --- structural gates added from the NeuroAgent contract review -------------------------------
+# These encode failures the shape-only checks provably cannot see. Each one is silent today
+# without the gate: the fit succeeds and returns a number.
+
+def test_response_cannot_predict_itself():
+    """A response listed as its own predictor is exact self-prediction (D2 -> 1) with a lag window
+    spanning zero. Predictors and responses are both just column lists over one table, so nothing
+    else in the pipeline distinguishes them."""
+    import validate as v
+    import pytest
+    with pytest.raises(v.DesignError, match="cannot predict itself"):
+        v.check_design(np.random.randn(200, 4), np.random.randn(200, 2),
+                       predictor_names=["evtA", "unit_0"], response_names=["unit_0", "unit_1"])
+
+
+def test_pooling_session_scoped_responses_is_refused():
+    """Unit 1 in one session is not unit 1 in the next. Pooling session-scoped responses fits one
+    model over unrelated neurons and fails silently; undeclared scope is equally unsafe because
+    both code paths (reused names, namespaced names) produce a wrong or accidental outcome."""
+    import validate as v
+    import pytest
+    sess = np.array([0] * 100 + [1] * 100)
+    X, Y = np.random.randn(200, 4), np.random.randn(200, 2)
+    with pytest.raises(v.DesignError, match="response_scope is undeclared"):
+        v.check_design(X, Y, session_ids=sess)
+    with pytest.raises(v.DesignError, match="no correct way to pool"):
+        v.check_design(X, Y, session_ids=sess, response_scope="session_scoped")
+    v.check_design(X, Y, session_ids=sess, response_scope="shared")          # legitimate
+    v.check_design(X, Y, session_ids=np.zeros(200))                          # single session
+
+
+def test_events_per_free_parameter_warns():
+    """Rows-per-parameter cannot see this: a long recording with few events passes it and is still
+    unidentifiable, because one event constrains the whole kernel rather than one lag weight."""
+    import validate as v
+    import warnings as wn
+    names = [f"evtA_{k}" for k in range(-5, 6)]                              # 11 lags
+    with wn.catch_warnings(record=True) as w:
+        wn.simplefilter("always")
+        v.check_design(np.random.randn(3000, 11), np.random.randn(3000, 2),
+                       names=names, n_events_per_predictor={"evtA": 5})      # 5 events < 11 lags
+    assert any("constrain the kernel" in str(x.message) for x in w)

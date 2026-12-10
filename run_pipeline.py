@@ -116,7 +116,15 @@ def run(config_path):
     fold_ids = trial_fold_ids(tg, int(cv["n_folds"])) if cv.get("group_by_trial") else None
 
     import validate                                         # fail loud on a degenerate design
-    validate.check_design(X, Y, family=family, names=names, fold_ids=fold_ids)
+    # Count events per predictor on the RAW (pre-shift) columns: one event constrains the whole
+    # kernel, so this is the identifiability limit that rows-per-parameter cannot see.
+    preds = cfg["data"]["predictors"]
+    n_events = {p: int(np.count_nonzero(df[p].to_numpy())) for p in preds if p in df.columns}
+    validate.check_design(
+        X, Y, family=family, names=names, fold_ids=fold_ids,
+        predictor_names=preds, response_names=resp_names,
+        session_ids=session_groups, response_scope=cfg["data"].get("response_scope"),
+        n_events_per_predictor=n_events)
 
     Xz, mean, std = pg.standardize(jnp.asarray(X)) if g.get("standardize", True) else (
         jnp.asarray(X), None, None)
@@ -208,15 +216,18 @@ def run(config_path):
             w.writerow(row)
     print(f"    -> {os.path.join(results_dir, 'summary.csv')}")
 
+    # bin_width (seconds per row) is what converts BIN lags to real time on the plot axes. It is
+    # optional -- None just leaves the axes in bins -- but without it a lag window is unitless.
+    bw = cfg["data"].get("bin_width")
+    bw = float(bw) if bw else None
     if out.get("kernels_plot", True):
         import viz
-        bw = None
         fig = viz.plot_kernels(np.asarray(W_raw), names, bin_width=bw, mean_sem=Y.shape[1] > 1)
         fig.savefig(os.path.join(results_dir, "kernels.png"), dpi=110, bbox_inches="tight")
         print(f"    -> {os.path.join(results_dir, 'kernels.png')}")
     if out.get("reconstruction_plot", True):
         import viz
-        fig = viz.plot_reconstruction(np.asarray(Y), np.asarray(mu), unit=0, bin_width=None)
+        fig = viz.plot_reconstruction(np.asarray(Y), np.asarray(mu), unit=0, bin_width=bw)
         fig.savefig(os.path.join(results_dir, "reconstruction.png"), dpi=110, bbox_inches="tight")
         print(f"    -> {os.path.join(results_dir, 'reconstruction.png')}")
     print("done.")

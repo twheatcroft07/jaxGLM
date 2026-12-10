@@ -9,3 +9,4 @@ logs/
 *.pkl
 *.mat
 .ipynb_checkpoints/
+validation/_run/          # generated: synthetic projects + validation_report.json

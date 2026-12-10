@@ -8,7 +8,15 @@ import jax.numpy as jnp
 
 import encoding as enc
 
-ALPHAS = np.array([1e-3, 1e-2, 1e-1, 1.0])
+ALPHAS = np.array([1e-3, 1e-2, 1e-1, 1.0])   # CV grid -- for wilcoxon_full_vs_null, which selects
+FIXED_ALPHA = 1e-2                            # single fixed alpha -- for the permutation fast path
+
+# NOTE on the two alpha conventions, because mixing them up is silent until it crashes:
+# wilcoxon_full_vs_null takes a GRID and CV-selects per unit. permutation_null_d2 takes either a
+# FIXED alpha (default, select_alpha=False -- applied identically to the observed fit and every
+# shuffle, which is what makes them exchangeable) or a grid WITH select_alpha=True (re-selects
+# inside each shuffle; correct but ~grid*folds slower). Passing a grid without select_alpha
+# raises a broadcast error, which is how this file was found to be broken.
 
 
 def make_data(T=6000, P=8, n_real=6, n_noise=6, family="poisson", seed=0):
@@ -31,7 +39,7 @@ def make_data(T=6000, P=8, n_real=6, n_noise=6, family="poisson", seed=0):
 def run(family):
     X, Y, real = make_data(family=family)
     w = enc.wilcoxon_full_vs_null(X, Y, ALPHAS, l1_ratio=0.5, n_folds=10, family=family, max_iter=1500)
-    p = enc.permutation_null_d2(X, Y, ALPHAS, l1_ratio=0.5, n_folds=5, family=family,
+    p = enc.permutation_null_d2(X, Y, FIXED_ALPHA, l1_ratio=0.5, n_folds=5, family=family,
                                 n_perm=100, max_iter=1500)
     for name, res in [("wilcoxon", w), ("permutation", p)]:
         sig = res["significant"]

@@ -233,9 +233,21 @@ in **bins**; counts are dimensionless. Seconds enter only at binning; bins are u
 
 ## Validation
 
+> **Which tier proves what.** `pytest -q` is the fast CPU tier and does **not** establish solver
+> correctness. Until recently the five files carrying the ground-truth and calibration checks
+> were standalone scripts with no pytest-collectable functions, so pytest imported them and ran
+> nothing — a green run was not evidence they had passed, and one of them
+> (`test_significance.py`) had in fact been broken by a signature change and nobody noticed.
+> They are now collected via `test_standalone_suites.py`, but they take ~40 s to ~9 min each on
+> CPU, so they are `slow`-marked: run **`pytest -m slow`** for the claims below.
+> `validation/run_validation.py` is a third, CLI-level tier with a machine-readable report.
+
 - **Synthetic** ([`test_synthetic.py`](test_synthetic.py)): recovers known weights (corr ≈ 0.999),
-  matches an independent Newton/IRLS solve (Poisson ridge) and the OLS closed form (Gaussian) to
-  ~1e-10, L1 induces sparsity, batched grid fit matches a looped fit.
+  matches an independent Newton/IRLS solve (Poisson ridge, max relative μ error **4e-8**) and the
+  OLS closed form (Gaussian, max |Δμ|/σ **4e-6**), L1 induces sparsity, batched grid fit matches a
+  looped fit. The asserted tolerances are looser than those measurements (5e-3 and 1e-3): FISTA is
+  first-order, so it converges linearly rather than to machine precision, and the guard is set
+  where a real regression would show rather than at the best observed run.
 - **Encoding & significance** ([`test_encoding.py`](test_encoding.py),
   [`test_significance.py`](test_significance.py)): ΔD² isolates an informative predictor group
   from a noise group; the significance tests flag real-signal units and not noise units.
@@ -311,6 +323,8 @@ poisson_glm.py        GPU elastic-net GLM solver (Poisson/Gaussian) + deviance/D
 encoding.py           CV λ, held-out subset ΔD², significance tests
 viz.py                kernel / reconstruction / event-aligned plots
 test_*.py             self-tests (synthetic, encoding, significance, design+viz)
+validation/           ground-truth checks driven through the CLI, with a JSON report
+neuroagent/           patch bundle for the NeuroAgent tool contract (schema + linter)
 install_env.sh        SLURM job: build the `jaxGLM` conda env
 install_ibl_env.sh    SLURM job: build the `ibl` env (ONE-api/ibllib/neurencoding)
 install_nwb_env.sh    SLURM job: build the `nwb` env (dandi/pynwb/sklearn)

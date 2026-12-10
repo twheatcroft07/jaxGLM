@@ -39,12 +39,27 @@ data:
   session_col: SessionName     # REQUIRED: groups bins for boundary-aware shifts
   trial_col: TrialNumber       # optional: refines grouping + enables trial-grouped CV folds
   time_col: null               # optional: column to sort each session by (else file order kept)
+  bin_width: null              # SECONDS per row. Optional, but set it: it is the only thing that
+                               # gives glm.shift_default a physical meaning (a lag window of
+                               # [-20, 20] is +/-0.4 s at 20 ms and +/-2 s at 100 ms), and it
+                               # labels the kernel/reconstruction plots in seconds instead of bins.
   predictors: [predictorA, predictorB]      # columns expanded into shift-kernels
   responses: [response_0]                    # columns to model (one GLM each)
   responses_prefix: null       # alternative to `responses`: auto-pick columns with this prefix
+  response_scope: null         # REQUIRED when pooling >1 session. What a response column MEANS
+                               # across sessions:
+                               #   shared          same physical signal every session (a photometry
+                               #                   channel, a unit tracked across days) -> pooling OK
+                               #   session_scoped  identity holds only WITHIN a session -- the
+                               #                   default for sorted units. Unit 1 today is not
+                               #                   unit 1 tomorrow, so a single pooled fit is over
+                               #                   unrelated neurons. Fit per session, aggregate after.
 
 glm:
-  family: gaussian             # poisson (counts) | gaussian (continuous, e.g. photometry)
+  family: poisson              # poisson (counts) | gaussian (continuous, e.g. photometry)
+                               # matches the library default; a Gaussian fit on spike counts
+                               # RETURNS NUMBERS rather than erroring, so this must be chosen
+                               # deliberately -- see validation/ case `wrong_family`.
   l1_ratio: 0.5                # 0=ridge .. 1=lasso ; between = elastic net
   alpha: cv                    # "cv" (CV-select per unit) | a float | a list to CV over
   shift_default: [-20, 20]     # inclusive BIN-lag window applied to every predictor

@@ -15,7 +15,10 @@ import jax.numpy as jnp
 
 import poisson_glm as pg
 
-jax.config.update("jax_enable_x64", True)  # tight numerical comparison vs IRLS
+# x64 is enabled inside main(), NOT at module scope: pytest imports every test_*.py during
+# collection, so a module-scope flag would silently put the whole session in float64 -- while
+# production (event_glm.py) fits in float32. The pytest wrapper below runs this file in a
+# subprocess so the flag stays contained.
 
 
 def make_data(T=4000, P=12, U=8, sparsity=0.4, seed=0):
@@ -55,6 +58,7 @@ def irls_ridge_one(X, y, l2, iters=100):
 
 
 def main():
+    jax.config.update("jax_enable_x64", True)  # tight numerical comparison vs IRLS
     X, Y, W_true, b_true = make_data()
     Xz, mean, std = pg.standardize(jnp.asarray(X))
     Xz = jnp.asarray(Xz)
