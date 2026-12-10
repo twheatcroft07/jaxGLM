@@ -283,3 +283,78 @@ def permutation_null_d2(X, Y, alpha, l1_ratio=0.5, fold_ids=None, n_folds=5, fam
         null_ge += stat(Yp) >= d2_obs
     pval = (1.0 + null_ge) / (n_perm + 1.0)
     return dict(d2_obs=np.asarray(d2_obs), pvalue=pval, significant=pval < 0.05)
+
+
+# ------------------------------------------------------------------ trials: interleaved folds, test split, shuffle test
+def interleaved_folds(trial_of_row, n_folds=5):
+    """Fold id per row (pass as fold_ids): the trials, in order of first appearance, go to folds 0, 1, ..., n_folds-1,
+    0, 1, ... Every fold then spans the whole session, so a slow-drift regressor is never extrapolated over a held-out
+    block of trials."""
+    t = np.asarray(trial_of_row)
+    _, first, inv = np.unique(t, return_index=True, return_inverse=True)
+    rank = np.argsort(np.argsort(first))
+    return (rank[inv.ravel()] % int(n_folds)).astype(int)
+
+
+def trial_test_split(n_trials, every=5, seed=0):
+    """Test-set mask over trials (n_trials,): every `every`-th trial from an offset drawn with `seed`."""
+    off = int(np.random.default_rng(seed).integers(int(every)))
+    return (np.arange(int(n_trials)) - off) % int(every) == 0
+
+
+def _zscore_cols(G, eps=1e-8):
+    G = np.asarray(G, dtype=float)
+    sd = G.std(0)
+    return (G - G.mean(0)) / np.where(sd < eps, 1.0, sd)
+
+
+def trial_shuffle_test(X_keep, make_cols, Y, alpha, perms, l1_ratio=0.0, family="poisson", L0=1.0,
+                       max_iter=1000, tol=1e-7, zscore=True):
+    """Do some columns carry information beyond the rest of the design, judged against the same columns rebuilt with
+    the trials shuffled?
+
+    X_keep    : (T, Pk) columns in every fit (standardized as wanted).
+    make_cols : perm -> (T, Pg), the tested columns; perm None gives the real ones. The caller says what a permutation
+                does, e.g. give each trial another trial's delays of the tested events after a trial anchor (a
+                trial-clock null: only timing that varies from trial to trial can beat it).
+    alpha     : (U,) or scalar, fixed for every fit, so nothing is tuned to the real columns (take it from the model
+                without them).
+    perms     : a sequence of permutations, passed to make_cols one by one.
+    zscore    : z-score the tested columns of every draw (as the real ones).
+    Statistic per unit: the in-sample deviance of the X_keep-only fit minus that of the X_keep + tested fit (> 0 when
+    the tested columns help). Every fit uses the same alpha and rows, so the real and the shuffled fits are
+    exchangeable under the null. Null fits start from the real fit (warm starts).
+    Returns dict stat (U,), null (n_perm, U), p_emp (U,) = (1 + #{null >= stat}) / (n_perm + 1), and p_gamma (U,): the
+    upper tail of a gamma matched to the null's mean and variance (Satterthwaite's approximation of a deviance
+    difference), finer than p_emp's floor of 1 / (n_perm + 1) when many tests are corrected together; p_emp where
+    the null's mean or variance is not positive. Also dev_keep, dev_real (U,)."""
+    from scipy.stats import gamma as _gamma
+    Y = jnp.asarray(Y)
+    U = Y.shape[1]
+    a = jnp.asarray(np.broadcast_to(np.asarray(alpha, dtype=float), (U,)).copy(), dtype=Y.dtype)
+    Xk = jnp.asarray(X_keep, dtype=Y.dtype)
+    prep = _zscore_cols if zscore else (lambda G: np.asarray(G, dtype=float))
+    Wk, bk, _, _ = pg.fit_units_alpha(Xk, Y, a, l1_ratio, L0, max_iter, tol, family)
+    dev_keep = np.asarray(pg.deviance(Y, pg.predict_rate(Xk, Wk, bk, family), family))
+
+    def fit_dev(G, W0=None, b0=None):
+        X = jnp.concatenate([Xk, jnp.asarray(prep(G), dtype=Y.dtype)], 1)
+        if W0 is None:
+            W, b, _, _ = pg.fit_units_alpha(X, Y, a, l1_ratio, L0, max_iter, tol, family)
+        else:
+            W, b, _, _ = pg.fit_units_alpha_start(X, Y, a, l1_ratio, W0, b0, L0, max_iter, tol, family)
+        return np.asarray(pg.deviance(Y, pg.predict_rate(X, W, b, family), family)), W, b
+
+    dev_real, W_real, b_real = fit_dev(make_cols(None))
+    stat = dev_keep - dev_real
+    null = np.zeros((len(perms), U))
+    for i, p in enumerate(perms):
+        null[i] = dev_keep - fit_dev(make_cols(p), W_real, b_real)[0]
+    n = len(perms)
+    p_emp = (1.0 + (null >= stat[None, :]).sum(0)) / (n + 1.0)
+    m = null.mean(0)
+    v = null.var(0, ddof=1) if n > 1 else np.zeros(U)
+    ok = (m > 0) & (v > 0)
+    p_gamma = p_emp.copy()
+    p_gamma[ok] = _gamma.sf(stat[ok], m[ok] ** 2 / v[ok], scale=v[ok] / m[ok])
+    return dict(stat=stat, null=null, p_emp=p_emp, p_gamma=p_gamma, dev_keep=dev_keep, dev_real=dev_real)
