@@ -22,6 +22,7 @@ IS the failure; this module only has to surface their output.
 All are `slow`-marked -- on CPU they take ~40 s to ~9 min each. The default fast tier skips
 them; run them with `pytest -m slow` (see `run_pytest.sh`).
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -39,7 +40,11 @@ SCRIPTS = [
     "test_diagnostics.py",               # ~9 min  objective decomposition + regularization path
 ]
 
-TIMEOUT_S = 3600
+TIMEOUT_S = 3600    # each script's limit; JAXGLM_SUITE_TIMEOUT_S raises it for a long run (a GPU calibration run outran it)
+
+
+def timeout_s():
+    return float(os.environ.get("JAXGLM_SUITE_TIMEOUT_S", TIMEOUT_S))
 
 
 @pytest.mark.slow
@@ -48,7 +53,7 @@ def test_standalone_script(script):
     """Run one standalone validation script and require a clean exit."""
     proc = subprocess.run(
         [sys.executable, script],
-        cwd=HERE, capture_output=True, text=True, timeout=TIMEOUT_S,
+        cwd=HERE, capture_output=True, text=True, timeout=timeout_s(),
     )
     if proc.returncode != 0:
         tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-40:])

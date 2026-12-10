@@ -134,7 +134,8 @@ def run_cli(config_path):
     env = dict(os.environ)
     env.setdefault("JAX_PLATFORMS", "cpu")
     env.setdefault("CUDA_VISIBLE_DEVICES", "")
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO, env=env, timeout=3600)
+    timeout = float(os.environ.get("JAXGLM_CLI_TIMEOUT_S", 3600))   # raise it for a long run (a GPU calibration run outran 3600 s)
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO, env=env, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
 
